@@ -33,6 +33,38 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 - `🔄 /reiniciar` - Reinicia o sistema operacional (*Requer PIN*).
 - `💤 /suspender` - Coloca o PC em estado de hibernação/suspensão.
 - `👤 /logoff` - Encerra a sessão do usuário atual.
+- `⏰ /agendar HH:MM` - Agenda o PC para ligar automaticamente no horário informado (hora de Brasília).
+- `📅 /agendamento` - Mostra o agendamento (ativo/inativo, horário, hora atual e NTP) com botão para ativar/desativar.
+- `✅ /agendar_on` - Ativa o agendamento salvo.
+- `⛔ /agendar_off` - Desativa o agendamento.
+
+---
+
+## ⏰ Agendamento de ligar o PC
+
+O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via Wake-on-LAN.
+
+- O horário é **sempre de Brasília** (UTC-3, sem horário de verão). A hora é sincronizada via NTP com `a.st1.ntp.br`, `b.st1.ntp.br` e `pool.ntp.org`, usando o fuso `America/Sao_Paulo`.
+- A sincronização acontece em segundo plano: o loop nunca fica parado esperando o NTP. Se o Wi-Fi cair, o relógio interno continua valendo e o sync se refaz sozinho.
+- O horário fica salvo na memória interna (NVS) e **sobrevive a reboot**. O último disparo também é gravado, então o WOL não se repete no mesmo minuto, nem depois de reiniciar.
+- Só dispara quando o NTP já entregou uma hora válida e o agendamento está ativo.
+- `lastFired` é gravado como `AAAA-MM-DD HH:MM`.
+- Botões inline alternam o agendamento (`ag:on`, `ag:off`, `ag:toggle`) e só funcionam para o `ALLOWED_CHAT_ID`.
+
+### 📶 Wi-Fi resiliente
+
+- `conectarWiFi()` apenas inicia a conexão, sem `while` bloqueante.
+- `checkWiFi()` tenta reconectar no máximo **1 vez a cada 6 segundos** (10 por minuto), indefinidamente, sem travar Telegram/NTP.
+- Cada tentativa é logada no Serial com contador e tempo offline.
+- Ao reconectar, o IP é logado e o aviso "Wi-Fi reconectado" é enviado uma única vez (o primeiro boot envia a mensagem de ONLINE).
+
+### 🧪 Como testar no hardware
+
+1. **Wi-Fi:** ligue o ESP32 com o roteador desligado, aguarde os logs de tentativa (1 a cada 6s) e religue o roteador. O Telegram deve continuar respondendo e chegar um único aviso de reconexão.
+2. **Agendamento:** envie `/agendar HH:MM` para daqui a 1 ou 2 minutos. Confira `/agendamento`, desligue o PC e aguarde o horário: deve chegar o aviso e o PC deve ligar (com WOL habilitado na BIOS/placa de rede).
+3. **Persistência:** reinicie o ESP32 e rode `/agendamento`; ativo e horário devem continuar salvos, sem repetir um disparo já feito no mesmo minuto.
+4. **Botões:** toque em "Desativar agendamento"/"Ativar agendamento" e confirme no chat e em `/status`.
+5. **Reboot no minuto:** reinicie o ESP32 dentro do minuto agendado e confirme que o WOL não dispara de novo.
 
 ---
 
@@ -49,6 +81,7 @@ O código foi arquitetado e modulado em **C++** orientado a objetos para garanti
    ┣ 📜 telegram_manager  # 🤖 API do Telegram e máquina de estados para 2FA
    ┣ 📜 ssh_manager       # 💻 Cliente SSH embarcado para automação no Windows
    ┣ 📜 wol_manager       # 🚀 Utilitário UDP para pacotes Wake-on-LAN
+   ┣ 📜 schedule_manager  # ⏰ Agendamento diário (NVS + NTP de Brasília)
    ┗ 📜 led_manager       # 💡 Controle do LED onboard para feedback visual
 ```
 
