@@ -37,6 +37,10 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 - `📅 /agendamento` - Mostra o agendamento (ativo/inativo, horário, hora atual e NTP) com botão para ativar/desativar.
 - `✅ /agendar_on` - Ativa o agendamento salvo.
 - `⛔ /agendar_off` - Desativa o agendamento.
+- `🛑 /agendar_desligar HH:MM` - Agenda o desligamento do PC (*Requer PIN de 6 dígitos*).
+- `📅 /agendamento_desligar` - Mostra o agendamento de desligar com botão para ativar/desativar.
+- `✅ /agendar_desligar_on` - Ativa o desligamento agendado.
+- `⛔ /agendar_desligar_off` - Desativa o desligamento agendado.
 
 ---
 
@@ -49,7 +53,42 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 - O horário fica salvo na memória interna (NVS) e **sobrevive a reboot**. O último disparo também é gravado, então o WOL não se repete no mesmo minuto, nem depois de reiniciar.
 - Só dispara quando o NTP já entregou uma hora válida e o agendamento está ativo.
 - `lastFired` é gravado como `AAAA-MM-DD HH:MM`.
+- **Janela de 10 minutos:** se o loop estava ocupado (TLS/SSH) ou o Wi-Fi voltou logo depois do horário, o WOL ainda acontece, uma única vez por dia.
+- Se o Wi-Fi estiver offline no horário, o disparo **não é consumido**: ele ocorre quando a rede voltar, dentro da janela.
+- A confirmação no Telegram é reenviada a cada 15 s (até 20 tentativas) se o envio falhar.
 - Botões inline alternam o agendamento (`ag:on`, `ag:off`, `ag:toggle`) e só funcionam para o `ALLOWED_CHAT_ID`.
+
+---
+
+## 🛑 Agendamento de desligar o PC
+
+Além de ligar, o firmware pode desligar o PC sozinho em um horário definido, todos os dias, via SSH.
+
+- Comando `/agendar_desligar HH:MM`: cria ou atualiza o horário e já ativa. Como é uma ação crítica, exige **PIN de 6 dígitos** gerado na hora (o mesmo modelo do `/desligar` manual). A execução no horário **não** pede PIN, pois a autorização foi dada na criação.
+- `/agendamento_desligar` mostra estado, horário, hora de Brasília e NTP, com botão inline para ativar/desativar (`agd:on`, `agd:off`).
+- `/agendar_desligar_on` e `/agendar_desligar_off` ativam e desativam.
+- O horário fica salvo na NVS (`agOffOn`, `agOffHora`, `agOffMin`, `agOffLast`) e **sobrevive a reboot**. O último disparo é gravado como `AAAA-MM-DD HH:MM`, então desliga no máximo uma vez por dia.
+- **Janela de 10 minutos**, igual ao agendamento de ligar: se o loop estava ocupado, o desligamento ainda acontece uma vez.
+- Se o PC estiver inacessível no SSH (desligado ou fora da rede), o disparo **não é consumido**: a placa tenta de novo dentro da janela, verificando a porta 22 a cada 20 s.
+- Antes de desligar, o bot envia **"🛑 Desligamento agendado executado!"** no Telegram e só então dispara o `Stop-Computer`. Se o envio falhar, o desligamento segue mesmo assim e fica registrado no Serial.
+- Os agendamentos de **ligar** e **desligar** são independentes: horários, estado e último disparo separados, sem interferência entre eles.
+
+### 🧪 Como testar o desligamento agendado
+
+1. Envie `/agendar_desligar HH:MM` para 2 ou 3 minutos à frente e confirme com o PIN recebido.
+2. Rode `/agendamento_desligar`: deve mostrar **ATIVO**, o horário e o NTP sincronizado.
+3. No horário, deve chegar "🛑 Desligamento agendado executado!" e o PC deve desligar. No Serial, procure `AGENDAMENTO DESLIGAR DISPARADO`.
+4. Teste com o PC desligado: o disparo não deve ser consumido e deve ser repetido dentro da janela quando o PC voltar.
+5. Reinicie o ESP32 e confirme que o horário continua salvo e não repete um desligamento já feito no dia.
+6. Alterne com os botões inline e confira em `/status` os dois agendamentos.
+
+### 💬 Estabilidade do chat
+
+- O offset do `getUpdates` é salvo na NVS: reiniciar a placa **não reprocessa** comandos antigos.
+- No primeiro boot sem offset salvo, o backlog é descartado em vez de reexecutar tudo.
+- As chamadas HTTPS usam conexão keep-alive, timeout de 4 s para conectar e 8 s para ler, com uma retentativa em falha de conexão. Antes, cada mensagem abria um handshake TLS novo sem timeout.
+- O LED não bloqueia mais o loop (antes eram 2 s parados a cada comando).
+- A tarefa SSH usa 50 KB de stack (o exemplo oficial da LibSSH-ESP32) e timeout de 10 s; o comando tem até 15 s para concluir.
 
 ### 📶 Wi-Fi resiliente
 
@@ -65,6 +104,8 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 3. **Persistência:** reinicie o ESP32 e rode `/agendamento`; ativo e horário devem continuar salvos, sem repetir um disparo já feito no mesmo minuto.
 4. **Botões:** toque em "Desativar agendamento"/"Ativar agendamento" e confirme no chat e em `/status`.
 5. **Reboot no minuto:** reinicie o ESP32 dentro do minuto agendado e confirme que o WOL não dispara de novo.
+6. **Confirmação:** após o WOL do agendamento deve chegar “⏰ Agendamento executado!”; se o Wi-Fi cair, a mensagem é reenviada quando a rede voltar. No Serial, procure `AGENDAMENTO DISPARADO` e `Confirmacao do agendamento enviada`.
+7. **Backlog:** reinicie a placa e confirme que comandos antigos não são reexecutados nem geram uma rajada de respostas no chat.
 
 ---
 
@@ -118,7 +159,8 @@ Navegue até a aba do arquivo `src/config.cpp` e insira as suas configurações 
 1. Conecte seu ESP32-C3 via cabo USB ao PC.
 2. Na IDE, selecione a placa: `ESP32C3 Dev Module`.
    > *Dica: Dependendo da placa, pode ser necessário habilitar "USB CDC on Boot" no menu Tools.*
-3. Escolha a porta COM correta e clique em **Carregar**!
+3. Em **Ferramentas → Partition Scheme**, selecione **Huge APP (3MB No OTA/1MB SPIFFS)**. O firmware com LibSSH passa de 1,2 MB e não cabe na partição padrão (erro `text section exceeds available space in board`). No `arduino-cli`, use `--fqbn "esp32:esp32:esp32c3:PartitionScheme=huge_app"`.
+4. Escolha a porta COM correta e clique em **Carregar**!
 
 ---
 

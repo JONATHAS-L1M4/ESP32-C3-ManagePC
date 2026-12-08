@@ -8,10 +8,161 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
 
 long long lastUpdateId = 0;
 String comandoPendente = "";
 String codigoConfirmacao = "";
+
+// Criacao do agendamento de desligar: exige PIN de 6 digitos (acao critica).
+int horaPendenteDesligar = -1;
+int minutoPendenteDesligar = -1;
+String pinAgendamentoDesligar = "";
+
+// ============================================================
+// CLIENTE HTTPS DO TELEGRAM
+// Um unico WiFiClientSecure reaproveitado (keep-alive) evita um
+// handshake TLS novo a cada mensagem/poll, que prendia o loop por
+// varios segundos e fragmentava a memoria.
+// ============================================================
+
+static const uint32_t TIMEOUT_CONEXAO_MS = 4000;
+static const uint32_t TIMEOUT_LEITURA_MS = 8000;
+static const uint32_t INTERVALO_SYNC_OFFSET_MS = 5000;
+static const char* NVS_TG_NAMESPACE = "managepc";
+static const char* NVS_TG_OFFSET = "tgOffset";
+
+static WiFiClientSecure tgClient;
+static bool tgClientPronto = false;
+static bool offsetCarregado = false;
+static bool offsetSincronizado = false;
+static long long offsetSalvo = -1;
+static uint32_t tokenHashSalvo = 0;
+static uint32_t ultimaTentativaOffset = 0;
+
+// Hash simples do token: impede reaproveitar o offset de outro bot,
+// que faria o bot ignorar todos os updates do token novo.
+static uint32_t hashToken() {
+  uint32_t hash = 2166136261u;
+  const char* texto = BOT_TOKEN;
+  while (*texto) {
+    hash ^= (uint8_t)(*texto++);
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
+static WiFiClientSecure& clienteTelegram() {
+  if (!tgClientPronto) {
+    tgClient.setInsecure(); // Mantido para compatibilidade; validar CA fica como melhoria.
+    tgClient.setHandshakeTimeout(10);
+    tgClientPronto = true;
+  }
+  return tgClient;
+}
+
+static void prepararHttp(HTTPClient& https) {
+  https.setConnectTimeout(TIMEOUT_CONEXAO_MS);
+  https.setTimeout(TIMEOUT_LEITURA_MS);
+  https.setReuse(true);
+}
+
+static void descartarConexaoTelegram() {
+  tgClient.stop();
+}
+
+// Carrega o offset da NVS. Guardar o offset evita que um reboot
+// reprocesse todo o backlog de updates e dispare comandos antigos.
+static void carregarOffsetTelegram() {
+  if (offsetCarregado) return;
+  offsetCarregado = true;
+
+  Preferences prefs;
+  if (!prefs.begin(NVS_TG_NAMESPACE, true)) return;
+  String salvo = prefs.getString(NVS_TG_OFFSET, "");
+  uint32_t hashSalvo = prefs.getUInt("tgTok", 0);
+  prefs.end();
+
+  uint32_t hashAtual = hashToken();
+  if (salvo.length() > 0 && hashSalvo == hashAtual) {
+    lastUpdateId = atoll(salvo.c_str());
+    offsetSalvo = lastUpdateId;
+    tokenHashSalvo = hashAtual;
+    offsetSincronizado = true;
+    Serial.print("Telegram: offset salvo carregado (");
+    Serial.print(salvo);
+    Serial.println(").");
+  } else if (salvo.length() > 0) {
+    Serial.println("Telegram: offset pertencia a outro token; sera refeito.");
+  }
+}
+
+static void salvarOffsetTelegram() {
+  uint32_t hashAtual = hashToken();
+  if (lastUpdateId == offsetSalvo && tokenHashSalvo == hashAtual) return;
+
+  Preferences prefs;
+  if (!prefs.begin(NVS_TG_NAMESPACE, false)) return;
+  char buffer[24];
+  snprintf(buffer, sizeof(buffer), "%lld", lastUpdateId);
+  prefs.putString(NVS_TG_OFFSET, buffer);
+  if (tokenHashSalvo != hashAtual) {
+    prefs.putUInt("tgTok", hashAtual);
+  }
+  prefs.end();
+  offsetSalvo = lastUpdateId;
+  tokenHashSalvo = hashAtual;
+}
+
+static long long maiorUpdateId(const String& resposta) {
+  long long maior = 0;
+  int posicao = 0;
+  while (true) {
+    int achou = resposta.indexOf("\"update_id\":", posicao);
+    if (achou < 0) break;
+
+    int inicio = achou + (int)String("\"update_id\":").length();
+    int fim = inicio;
+    while (fim < (int)resposta.length() && isDigit(resposta[fim])) fim++;
+    if (fim > inicio) {
+      long long id = atoll(resposta.substring(inicio, fim).c_str());
+      if (id > maior) maior = id;
+    }
+    posicao = fim > inicio ? fim : inicio;
+  }
+  return maior;
+}
+
+// Primeiro boot sem offset salvo: le apenas o update mais recente e
+// descarta o backlog, em vez de reexecutar comandos antigos.
+static bool sincronizarOffsetInicial() {
+  String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) +
+               "/getUpdates?offset=-1&limit=1&timeout=0";
+
+  HTTPClient https;
+  prepararHttp(https);
+  if (!https.begin(clienteTelegram(), url)) return false;
+
+  int codigo = https.GET();
+  String resposta;
+  if (codigo > 0) resposta = https.getString();
+  https.end();
+
+  if (codigo != 200) {
+    Serial.print("Telegram offset inicial: HTTP ");
+    Serial.println(codigo);
+    if (codigo < 0) descartarConexaoTelegram();
+    return false;
+  }
+
+  long long maior = maiorUpdateId(resposta);
+  if (maior > 0) lastUpdateId = maior;
+  salvarOffsetTelegram();
+
+  Serial.print("Telegram: backlog antigo ignorado; iniciando apos o update ");
+  Serial.println(lastUpdateId);
+  return true;
+}
 
 // ============================================================
 // HELPERS JSON (sem ArduinoJson)
@@ -120,27 +271,24 @@ static bool somenteDigitos(const String& valor) {
   return true;
 }
 
+// PIN de 6 digitos, sempre com zeros a esquerda quando necessario.
+static String gerarPin6() {
+  char buffer[7];
+  snprintf(buffer, sizeof(buffer), "%06ld", (long)random(0, 1000000));
+  return String(buffer);
+}
+
 // ============================================================
 // ENVIO
 // ============================================================
 
-void enviarTelegram(String mensagem, String botoes) {
+bool enviarTelegram(String mensagem, String botoes) {
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("Wi-Fi desconectado. Mensagem nao enviada.");
-    return;
+    return false;
   }
 
-  WiFiClientSecure client;
-  client.setInsecure(); // Para teste.
-  HTTPClient https;
-
   String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) + "/sendMessage";
-
-  Serial.println();
-  Serial.println("Enviando mensagem para Telegram...");
-
-  https.begin(client, url);
-  https.addHeader("Content-Type", "application/json");
 
   String jsonPayload = "{\"chat_id\":\"" + String(ALLOWED_CHAT_ID) + "\",\"text\":\"" + escaparJson(mensagem) + "\"";
   if (botoes != "") {
@@ -148,18 +296,43 @@ void enviarTelegram(String mensagem, String botoes) {
   }
   jsonPayload += "}";
 
-  int codigoHTTP = https.POST(jsonPayload);
+  // Duas tentativas: a primeira pode perder uma conexao keep-alive que o
+  // servidor fechou; a segunda reconecta. Erros 4xx/5xx nao sao repetidos.
+  for (int tentativa = 1; tentativa <= 2; tentativa++) {
+    HTTPClient https;
+    prepararHttp(https);
+    if (!https.begin(clienteTelegram(), url)) {
+      Serial.println("Telegram: falha ao preparar a requisicao.");
+      return false;
+    }
+    https.addHeader("Content-Type", "application/json");
 
-  Serial.print("HTTP Telegram: ");
-  Serial.println(codigoHTTP);
+    int codigoHTTP = https.POST(jsonPayload);
+    String resposta;
+    if (codigoHTTP > 0) {
+      resposta = https.getString();
+    }
+    https.end();
 
-  if (codigoHTTP > 0) {
-    String resposta = https.getString();
-    Serial.println("Resposta Telegram:");
-    Serial.println(resposta);
+    if (codigoHTTP == 200) {
+      return true;
+    }
+    if (codigoHTTP > 0) {
+      Serial.print("Telegram sendMessage: HTTP ");
+      Serial.println(codigoHTTP);
+      Serial.println(resposta);
+      return false;
+    }
+
+    Serial.print("Telegram sendMessage: falha de conexao (");
+    Serial.print(codigoHTTP);
+    Serial.print("), tentativa ");
+    Serial.println(tentativa);
+    descartarConexaoTelegram();
+    delay(300);
   }
 
-  https.end();
+  return false;
 }
 
 // Responde um callback_query (remove o "carregando" do botao).
@@ -168,19 +341,21 @@ static void responderCallback(const String& callbackId, const String& texto) {
     return;
   }
 
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient https;
-
   String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) +
                "/answerCallbackQuery?callback_query_id=" + urlEncode(callbackId) +
                "&text=" + urlEncode(texto);
 
-  https.begin(client, url);
+  HTTPClient https;
+  prepararHttp(https);
+  if (!https.begin(clienteTelegram(), url)) return;
+
   int codigoHTTP = https.GET();
+  if (codigoHTTP > 0) https.getString(); // consome o corpo para nao sujar o keep-alive
+  https.end();
+
   Serial.print("HTTP answerCallbackQuery: ");
   Serial.println(codigoHTTP);
-  https.end();
+  if (codigoHTTP < 0) descartarConexaoTelegram();
 }
 
 // ============================================================
@@ -192,6 +367,7 @@ static String tecladoPrincipal() {
          "[{\"text\":\"/bloquear\"},{\"text\":\"/logoff\"}],"
          "[{\"text\":\"/suspender\"},{\"text\":\"/desligar\"}],"
          "[{\"text\":\"/reiniciar\"},{\"text\":\"/agendamento\"}],"
+         "[{\"text\":\"/agendamento_desligar\"}],"
          "[{\"text\":\"/ajuda\"}]],"
          "\"resize_keyboard\":true,\"is_persistent\":true}";
 }
@@ -208,6 +384,10 @@ static String textoAjuda() {
          "/agendamento - Mostra/alterna agendamento\n"
          "/agendar_on - Ativa agendamento\n"
          "/agendar_off - Desativa agendamento\n"
+         "/agendar_desligar HH:MM - Agenda desligar o PC\n"
+         "/agendamento_desligar - Mostra/alterna desligamento\n"
+         "/agendar_desligar_on - Ativa desligamento\n"
+         "/agendar_desligar_off - Desativa desligamento\n"
          "/status - Mostra status\n"
          "/ajuda - Mostra comandos";
 }
@@ -217,6 +397,13 @@ static String keyboardAgendamento() {
     return "{\"inline_keyboard\":[[{\"text\":\"Desativar agendamento\",\"callback_data\":\"ag:off\"}]]}";
   }
   return "{\"inline_keyboard\":[[{\"text\":\"Ativar agendamento\",\"callback_data\":\"ag:on\"}]]}";
+}
+
+static String keyboardAgendamentoDesligar() {
+  if (agendamentoDesligarAtivo()) {
+    return "{\"inline_keyboard\":[[{\"text\":\"Desativar desligamento\",\"callback_data\":\"agd:off\"}]]}";
+  }
+  return "{\"inline_keyboard\":[[{\"text\":\"Ativar desligamento\",\"callback_data\":\"agd:on\"}]]}";
 }
 
 static String horarioFormatado(uint8_t h, uint8_t m) {
@@ -236,6 +423,42 @@ static String textoAgendamento() {
   mensagem += "\nNTP: ";
   mensagem += ntpStatus();
   return mensagem;
+}
+
+static String textoAgendamentoDesligar() {
+  String mensagem = "🛑 AGENDAMENTO DE DESLIGAR O PC\n\n";
+  mensagem += "Estado: ";
+  mensagem += agendamentoDesligarAtivo() ? "ATIVO" : "INATIVO";
+  mensagem += "\nHorario: ";
+  mensagem += horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto());
+  mensagem += "\nHora atual (Brasilia): ";
+  mensagem += horaAtualFormatada();
+  mensagem += "\nNTP: ";
+  mensagem += ntpStatus();
+  return mensagem;
+}
+
+// Le "HH:MM" e devolve hora/minuto validados.
+static bool lerHorario(String argumento, int& h, int& m) {
+  argumento.trim();
+  int separador = argumento.indexOf(':');
+  if (separador <= 0) {
+    return false;
+  }
+
+  String parteHora = argumento.substring(0, separador);
+  String parteMinuto = argumento.substring(separador + 1);
+  parteHora.trim();
+  parteMinuto.trim();
+
+  if (!somenteDigitos(parteHora) || !somenteDigitos(parteMinuto) ||
+      parteHora.length() > 2 || parteMinuto.length() > 2) {
+    return false;
+  }
+
+  h = parteHora.toInt();
+  m = parteMinuto.toInt();
+  return h <= 23 && m <= 59;
 }
 
 static void tratarAgendar(const String& texto) {
@@ -280,6 +503,28 @@ static void tratarAgendar(const String& texto) {
                  keyboardAgendamento());
 }
 
+// /agendar_desligar HH:MM: acao critica, exige PIN de 6 digitos na criacao.
+static void tratarAgendarDesligar(const String& texto) {
+  String argumento = texto.substring(strlen("/agendar_desligar "));
+
+  int h = 0;
+  int m = 0;
+  if (!lerHorario(argumento, h, m)) {
+    enviarTelegram("❌ Horario invalido. Use /agendar_desligar HH:MM (00:00 a 23:59).");
+    ledErro();
+    return;
+  }
+
+  horaPendenteDesligar = h;
+  minutoPendenteDesligar = m;
+  pinAgendamentoDesligar = gerarPin6();
+
+  ledSucesso();
+  enviarTelegram("⚠️ Agendar DESLIGAMENTO para " + horarioFormatado((uint8_t)h, (uint8_t)m) +
+                 " (hora de Brasilia).\n\nPara confirmar, envie apenas o PIN:\n" +
+                 pinAgendamentoDesligar);
+}
+
 void processarComando(String chatId, String texto) {
   Serial.println();
   Serial.println("====================================");
@@ -318,7 +563,29 @@ void processarComando(String chatId, String texto) {
     return;
   }
 
-  if (comandoPendente != "" && texto.toInt() > 0) {
+  if (horaPendenteDesligar >= 0 && somenteDigitos(texto) && texto.length() <= 6) {
+    if (texto == pinAgendamentoDesligar) {
+      if (definirAgendamentoDesligar((uint8_t)horaPendenteDesligar, (uint8_t)minutoPendenteDesligar)) {
+        ledSucesso();
+        enviarTelegram("✅ Desligamento agendado para " +
+                       horarioFormatado((uint8_t)horaPendenteDesligar, (uint8_t)minutoPendenteDesligar) +
+                       ".\n\nO PC sera desligado via SSH nesse horario (hora de Brasilia).",
+                       keyboardAgendamentoDesligar());
+      } else {
+        ledErro();
+        enviarTelegram("❌ Nao foi possivel salvar o agendamento de desligar.");
+      }
+    } else {
+      ledErro();
+      enviarTelegram("❌ PIN incorreto! O agendamento de desligar foi cancelado.");
+    }
+    horaPendenteDesligar = -1;
+    minutoPendenteDesligar = -1;
+    pinAgendamentoDesligar = "";
+    return;
+  }
+
+  if (comandoPendente != "" && somenteDigitos(texto) && texto.length() <= 6) {
     String codDigitado = texto;
     codDigitado.trim();
     if (codDigitado == codigoConfirmacao) {
@@ -350,8 +617,44 @@ void processarComando(String chatId, String texto) {
 
   if (texto == "/desligar" || texto == "/reiniciar" || texto == "/suspender" || texto == "/logoff") {
     comandoPendente = texto;
-    codigoConfirmacao = String(random(100, 1000));
+    codigoConfirmacao = gerarPin6();
     enviarTelegram("⚠️ Você solicitou: " + texto + "\n\nPara confirmar, envie apenas o código:\n" + codigoConfirmacao);
+    return;
+  }
+
+  if (texto.startsWith("/agendar_desligar ")) {
+    Serial.println("Comando /agendar_desligar recebido.");
+    tratarAgendarDesligar(texto);
+    return;
+  }
+
+  if (texto == "/agendar_desligar") {
+    enviarTelegram("⚠️ Use /agendar_desligar HH:MM, por exemplo /agendar_desligar 23:00");
+    return;
+  }
+
+  if (texto == "/agendamento_desligar") {
+    Serial.println("Comando /agendamento_desligar recebido.");
+    ledSucesso();
+    enviarTelegram(textoAgendamentoDesligar(), keyboardAgendamentoDesligar());
+    return;
+  }
+
+  if (texto == "/agendar_desligar_on") {
+    Serial.println("Comando /agendar_desligar_on recebido.");
+    ativarAgendamentoDesligar(true);
+    ledSucesso();
+    enviarTelegram("✅ Desligamento ativado para " +
+                   horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + ".",
+                   keyboardAgendamentoDesligar());
+    return;
+  }
+
+  if (texto == "/agendar_desligar_off") {
+    Serial.println("Comando /agendar_desligar_off recebido.");
+    ativarAgendamentoDesligar(false);
+    ledSucesso();
+    enviarTelegram("⛔ Desligamento agendado desativado.", keyboardAgendamentoDesligar());
     return;
   }
 
@@ -412,9 +715,14 @@ void processarComando(String chatId, String texto) {
     mensagem += "Tentativas Wi-Fi: " + String(wifiTentativas()) + "\n";
     mensagem += "Hora (Brasilia): " + horaAtualFormatada() + " (NTP: " + ntpStatus() + ")\n";
     if (agendamentoAtivo()) {
-      mensagem += "Agendamento: ATIVO as " + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + "\n\n";
+      mensagem += "Agendamento ligar: ATIVO as " + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + "\n";
     } else {
-      mensagem += "Agendamento: INATIVO (" + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + ")\n\n";
+      mensagem += "Agendamento ligar: INATIVO (" + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + ")\n";
+    }
+    if (agendamentoDesligarAtivo()) {
+      mensagem += "Agendamento desligar: ATIVO as " + horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + "\n\n";
+    } else {
+      mensagem += "Agendamento desligar: INATIVO (" + horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + ")\n\n";
     }
     mensagem += "💻 PC Status: " + pcStatusStr;
 
@@ -459,6 +767,20 @@ static void processarCallback(const String& callbackId, const String& chatId, co
 
     responderCallback(callbackId, novoEstado ? "Agendamento ativado" : "Agendamento desativado");
     enviarTelegram(textoAgendamento(), keyboardAgendamento());
+    return;
+  }
+
+  if (data == "agd:on" || data == "agd:off" || data == "agd:toggle") {
+    bool novoEstado = (data == "agd:on");
+    if (data == "agd:toggle") {
+      novoEstado = !agendamentoDesligarAtivo();
+    }
+
+    ativarAgendamentoDesligar(novoEstado);
+    ledSucesso();
+
+    responderCallback(callbackId, novoEstado ? "Desligamento ativado" : "Desligamento desativado");
+    enviarTelegram(textoAgendamentoDesligar(), keyboardAgendamentoDesligar());
     return;
   }
 
@@ -536,19 +858,49 @@ void verificarTelegram() {
     return;
   }
 
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient https;
+  carregarOffsetTelegram();
+
+  // Antes de comecar a processar, alinha o offset sem executar o backlog.
+  if (!offsetSincronizado) {
+    uint32_t agora = millis();
+    if (ultimaTentativaOffset == 0 ||
+        agora - ultimaTentativaOffset >= INTERVALO_SYNC_OFFSET_MS) {
+      ultimaTentativaOffset = agora;
+      offsetSincronizado = sincronizarOffsetInicial();
+    }
+    return;
+  }
 
   char offsetStr[32];
   snprintf(offsetStr, sizeof(offsetStr), "%lld", lastUpdateId + 1);
-  String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) + "/getUpdates?offset=" + String(offsetStr) + "&timeout=2";
-  https.begin(client, url);
+  String url = "https://api.telegram.org/bot" + String(BOT_TOKEN) +
+               "/getUpdates?offset=" + String(offsetStr) + "&timeout=2";
+
+  HTTPClient https;
+  prepararHttp(https);
+  if (!https.begin(clienteTelegram(), url)) {
+    Serial.println("Telegram getUpdates: falha ao preparar a requisicao.");
+    return;
+  }
 
   int codigoHTTP = https.GET();
-  if (codigoHTTP == 200) {
-    String resposta = https.getString();
-    processarResposta(resposta);
+  String resposta;
+  if (codigoHTTP > 0) {
+    resposta = https.getString();
   }
+  // Fecha o HTTPClient antes de processar: os comandos podem enviar
+  // mensagens e reutilizar o mesmo cliente keep-alive.
   https.end();
+
+  if (codigoHTTP != 200) {
+    Serial.print("Telegram getUpdates: HTTP ");
+    Serial.println(codigoHTTP);
+    if (codigoHTTP < 0) descartarConexaoTelegram();
+    return;
+  }
+
+  if (resposta.length() > 0) {
+    processarResposta(resposta);
+    salvarOffsetTelegram();
+  }
 }

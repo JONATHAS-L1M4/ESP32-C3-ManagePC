@@ -36,6 +36,7 @@ void setup() {
 }
 
 void loop() {
+  atualizarLed();
   checkWiFi();
 
   static uint32_t ultimoAgendamento = 0;
