@@ -159,7 +159,8 @@ Navegue até a aba do arquivo `src/config.cpp` e insira as suas configurações 
 1. Conecte seu ESP32-C3 via cabo USB ao PC.
 2. Na IDE, selecione a placa: `ESP32C3 Dev Module`.
    > *Dica: Dependendo da placa, pode ser necessário habilitar "USB CDC on Boot" no menu Tools.*
-3. Escolha a porta COM correta e clique em **Carregar**!
+3. Em **Ferramentas → Partition Scheme**, selecione **Huge APP (3MB No OTA/1MB SPIFFS)**. O firmware com LibSSH passa de 1,2 MB e não cabe na partição padrão (erro `text section exceeds available space in board`). No `arduino-cli`, use `--fqbn "esp32:esp32:esp32c3:PartitionScheme=huge_app"`.
+4. Escolha a porta COM correta e clique em **Carregar**!
 
 ---
 
