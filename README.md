@@ -44,7 +44,7 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 
 O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via Wake-on-LAN.
 
-- O horário é **sempre de Brasília** (UTC-3, sem horário de verão). A hora é sincronizada via NTP com `a.st1.ntp.br`, `b.st1.ntp.br` e `pool.ntp.org`, usando o fuso `America/Sao_Paulo`.
+- O horário é **sempre de Brasília** (UTC-3, sem horário de verão). A hora é sincronizada via NTP em **UTC** com `a.st1.ntp.br`, `b.st1.ntp.br` e `pool.ntp.org`, e convertida para UTC-3 no firmware (o `libc` do ESP32 não possui a base IANA, então `America/Sao_Paulo` não funciona e o horário ficaria 3h adiantado).
 - A sincronização acontece em segundo plano: o loop nunca fica parado esperando o NTP. Se o Wi-Fi cair, o relógio interno continua valendo e o sync se refaz sozinho.
 - O horário fica salvo na memória interna (NVS) e **sobrevive a reboot**. O último disparo também é gravado, então o WOL não se repete no mesmo minuto, nem depois de reiniciar.
 - Só dispara quando o NTP já entregou uma hora válida e o agendamento está ativo.

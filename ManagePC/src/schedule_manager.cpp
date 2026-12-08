@@ -26,7 +26,16 @@ static Preferences prefs;
 static bool prefsAbertas = false;
 static uint32_t ultimaTentativaNTP = 0;
 
-// Se a placa ligou antes do roteador, o primeiro configTzTime pode ter
+// O libc do ESP32 (picolibc) nao possui a base IANA de fusos, entao nomes
+// como "America/Sao_Paulo" sao ignorados e o horario ficaria em UTC.
+// Sincronizamos em UTC e convertemos para Brasilia (UTC-3) manualmente.
+static const time_t FUSO_BRASILIA = -3 * 3600;
+
+static void iniciarSNTP() {
+  configTzTime("UTC0", "a.st1.ntp.br", "b.st1.ntp.br", "pool.ntp.org");
+}
+
+// Se a placa ligou antes do roteador, o primeiro sync pode ter
 // falhado sem DNS. Reconfigura o SNTP quando o Wi-Fi voltar.
 static void garantirNTP() {
   if (horaValida() || WiFi.status() != WL_CONNECTED) {
@@ -38,7 +47,7 @@ static void garantirNTP() {
   }
   ultimaTentativaNTP = agora;
   Serial.println("NTP sem hora valida; reiniciando sincronizacao...");
-  configTzTime("America/Sao_Paulo", "a.st1.ntp.br", "b.st1.ntp.br", "pool.ntp.org");
+  iniciarSNTP();
 }
 
 static void abrirPrefs() {
@@ -72,9 +81,9 @@ void iniciarAgendamento() {
   Serial.println(minuto);
   Serial.println("Sincronizando hora via NTP (em segundo plano)...");
 
-  // configTzTime nao bloqueia: o sync acontece em background.
-  // Horario e UTC; o fuso converte para Brasilia (UTC-3, sem horario de verao).
-  configTzTime("America/Sao_Paulo", "a.st1.ntp.br", "b.st1.ntp.br", "pool.ntp.org");
+  // Nao bloqueia: o sync acontece em background.
+  // UTC no SNTP; obterHoraLocal() converte para Brasilia (UTC-3).
+  iniciarSNTP();
 }
 
 bool horaValida() {
@@ -86,7 +95,9 @@ static bool obterHoraLocal(struct tm& info) {
   if (agora <= 1600000000) {
     return false;
   }
-  localtime_r(&agora, &info);
+  // gmtime_r nao depende do TZ do sistema; aplicamos o fuso manualmente.
+  agora += FUSO_BRASILIA;
+  gmtime_r(&agora, &info);
   return true;
 }
 
