@@ -49,7 +49,18 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 - O horário fica salvo na memória interna (NVS) e **sobrevive a reboot**. O último disparo também é gravado, então o WOL não se repete no mesmo minuto, nem depois de reiniciar.
 - Só dispara quando o NTP já entregou uma hora válida e o agendamento está ativo.
 - `lastFired` é gravado como `AAAA-MM-DD HH:MM`.
+- **Janela de 10 minutos:** se o loop estava ocupado (TLS/SSH) ou o Wi-Fi voltou logo depois do horário, o WOL ainda acontece, uma única vez por dia.
+- Se o Wi-Fi estiver offline no horário, o disparo **não é consumido**: ele ocorre quando a rede voltar, dentro da janela.
+- A confirmação no Telegram é reenviada a cada 15 s (até 20 tentativas) se o envio falhar.
 - Botões inline alternam o agendamento (`ag:on`, `ag:off`, `ag:toggle`) e só funcionam para o `ALLOWED_CHAT_ID`.
+
+### 💬 Estabilidade do chat
+
+- O offset do `getUpdates` é salvo na NVS: reiniciar a placa **não reprocessa** comandos antigos.
+- No primeiro boot sem offset salvo, o backlog é descartado em vez de reexecutar tudo.
+- As chamadas HTTPS usam conexão keep-alive, timeout de 4 s para conectar e 8 s para ler, com uma retentativa em falha de conexão. Antes, cada mensagem abria um handshake TLS novo sem timeout.
+- O LED não bloqueia mais o loop (antes eram 2 s parados a cada comando).
+- A tarefa SSH usa 50 KB de stack (o exemplo oficial da LibSSH-ESP32) e timeout de 10 s; o comando tem até 15 s para concluir.
 
 ### 📶 Wi-Fi resiliente
 
@@ -65,6 +76,8 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 3. **Persistência:** reinicie o ESP32 e rode `/agendamento`; ativo e horário devem continuar salvos, sem repetir um disparo já feito no mesmo minuto.
 4. **Botões:** toque em "Desativar agendamento"/"Ativar agendamento" e confirme no chat e em `/status`.
 5. **Reboot no minuto:** reinicie o ESP32 dentro do minuto agendado e confirme que o WOL não dispara de novo.
+6. **Confirmação:** após o WOL do agendamento deve chegar “⏰ Agendamento executado!”; se o Wi-Fi cair, a mensagem é reenviada quando a rede voltar. No Serial, procure `AGENDAMENTO DISPARADO` e `Confirmacao do agendamento enviada`.
+7. **Backlog:** reinicie a placa e confirme que comandos antigos não são reexecutados nem geram uma rajada de respostas no chat.
 
 ---
 

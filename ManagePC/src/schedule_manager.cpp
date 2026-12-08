@@ -22,6 +22,17 @@ static uint8_t hora = 7;
 static uint8_t minuto = 0;
 static char ultimoDisparo[20] = "";
 
+// Tolerancia para disparo atrasado: se o loop estava ocupado (TLS/SSH) ou
+// o Wi-Fi voltou logo depois do horario, o disparo ainda acontece.
+static const int JANELA_DISPARO_MINUTOS = 10;
+
+// Confirmacao que falhou fica pendente e e reenviada sem bloquear o loop.
+static const uint32_t INTERVALO_REENVIO_MS = 15000;
+static const uint8_t MAX_TENTATIVAS_ENVIO = 20;
+static String confirmacaoPendente;
+static uint8_t tentativasEnvio = 0;
+static uint32_t ultimaTentativaEnvio = 0;
+
 static Preferences prefs;
 static bool prefsAbertas = false;
 static uint32_t ultimaTentativaNTP = 0;
@@ -123,6 +134,13 @@ static String chaveMinutoAtual(const struct tm& info) {
   return String(buffer);
 }
 
+static bool disparouHoje(const struct tm& info) {
+  char hoje[11];
+  snprintf(hoje, sizeof(hoje), "%04d-%02d-%02d",
+           info.tm_year + 1900, info.tm_mon + 1, info.tm_mday);
+  return strncmp(ultimoDisparo, hoje, 10) == 0;
+}
+
 bool agendamentoAtivo() { return ativo; }
 uint8_t agendamentoHora() { return hora; }
 uint8_t agendamentoMinuto() { return minuto; }
@@ -160,6 +178,25 @@ void ativarAgendamento(bool novoEstado) {
 void verificarAgendamento() {
   garantirNTP();
 
+  // Reenvia uma confirmacao que falhou (Wi-Fi/TLS), sem bloquear o loop.
+  if (confirmacaoPendente.length() > 0) {
+    uint32_t agora = millis();
+    if (agora - ultimaTentativaEnvio >= INTERVALO_REENVIO_MS) {
+      ultimaTentativaEnvio = agora;
+      if (tentativasEnvio >= MAX_TENTATIVAS_ENVIO) {
+        Serial.println("Confirmacao do agendamento descartada apos varias falhas.");
+        confirmacaoPendente = "";
+        tentativasEnvio = 0;
+      } else if (enviarTelegram(confirmacaoPendente)) {
+        Serial.println("Confirmacao do agendamento enviada.");
+        confirmacaoPendente = "";
+        tentativasEnvio = 0;
+      } else {
+        tentativasEnvio++;
+      }
+    }
+  }
+
   if (!ativo) {
     return;
   }
@@ -169,16 +206,35 @@ void verificarAgendamento() {
     return;
   }
 
-  if (info.tm_hour != hora || info.tm_min != minuto) {
+  // Ja disparou hoje? Vale mesmo depois de um reboot no meio do dia.
+  if (disparouHoje(info)) {
+    return;
+  }
+
+  int agoraMin = info.tm_hour * 60 + info.tm_min;
+  int alvoMin = hora * 60 + minuto;
+  int diferenca = agoraMin - alvoMin;
+
+  // Aceita o horario exato e uma janela curta de atraso. Sem isso, um loop
+  // ocupado por alguns segundos no minuto certo perdia o disparo do dia.
+  if (diferenca < 0 || diferenca > JANELA_DISPARO_MINUTOS) {
+    return;
+  }
+
+  // Nunca consome o disparo sem rede: se o roteador ainda nao voltou, tenta
+  // de novo enquanto estiver dentro da janela.
+  if (WiFi.status() != WL_CONNECTED) {
+    static uint32_t ultimoAvisoOffline = 0;
+    if (millis() - ultimoAvisoOffline >= 30000) {
+      ultimoAvisoOffline = millis();
+      Serial.println("Agendamento vencido, mas Wi-Fi offline. Aguardando conexao...");
+    }
     return;
   }
 
   String chave = chaveMinutoAtual(info);
-  if (chave == String(ultimoDisparo)) {
-    return;
-  }
 
-  // Marca antes de enviar para nao repetir o disparo no mesmo minuto.
+  // Marca antes de enviar para nao repetir o disparo no mesmo dia.
   chave.toCharArray(ultimoDisparo, sizeof(ultimoDisparo));
   abrirPrefs();
   prefs.putString(CHAVE_ULTIMO, chave);
@@ -187,8 +243,26 @@ void verificarAgendamento() {
   Serial.println("====================================");
   Serial.print("AGENDAMENTO DISPARADO: ");
   Serial.println(chave);
+  if (diferenca > 0) {
+    Serial.print("(atrasado em ");
+    Serial.print(diferenca);
+    Serial.println(" min)");
+  }
   Serial.println("====================================");
 
   enviarWakeOnLan();
-  enviarTelegram("⏰ Agendamento executado!\n\nWake-on-LAN enviado as " + chave.substring(11) + ".");
+
+  String mensagem = "⏰ Agendamento executado!\n\nWake-on-LAN enviado as " +
+                    chave.substring(11) + " (horario de Brasilia).";
+  if (diferenca > 0) {
+    mensagem += "\nDisparo atrasado em " + String(diferenca) + " min.";
+  }
+  mensagem += "\n\nO PC deve iniciar em alguns segundos.";
+
+  if (!enviarTelegram(mensagem)) {
+    confirmacaoPendente = mensagem;
+    tentativasEnvio = 1;
+    ultimaTentativaEnvio = millis();
+    Serial.println("Falha ao enviar confirmacao. Nova tentativa em 15 s.");
+  }
 }

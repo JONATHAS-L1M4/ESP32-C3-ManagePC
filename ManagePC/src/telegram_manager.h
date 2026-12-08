@@ -3,7 +3,7 @@
 
 #include <Arduino.h>
 
-void enviarTelegram(String mensagem, String botoes = "");
+bool enviarTelegram(String mensagem, String botoes = "");
 void verificarTelegram();
 
 #endif // TELEGRAM_MANAGER_H
