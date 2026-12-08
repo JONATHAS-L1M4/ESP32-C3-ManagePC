@@ -37,6 +37,10 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 - `📅 /agendamento` - Mostra o agendamento (ativo/inativo, horário, hora atual e NTP) com botão para ativar/desativar.
 - `✅ /agendar_on` - Ativa o agendamento salvo.
 - `⛔ /agendar_off` - Desativa o agendamento.
+- `🛑 /agendar_desligar HH:MM` - Agenda o desligamento do PC (*Requer PIN de 6 dígitos*).
+- `📅 /agendamento_desligar` - Mostra o agendamento de desligar com botão para ativar/desativar.
+- `✅ /agendar_desligar_on` - Ativa o desligamento agendado.
+- `⛔ /agendar_desligar_off` - Desativa o desligamento agendado.
 
 ---
 
@@ -53,6 +57,30 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 - Se o Wi-Fi estiver offline no horário, o disparo **não é consumido**: ele ocorre quando a rede voltar, dentro da janela.
 - A confirmação no Telegram é reenviada a cada 15 s (até 20 tentativas) se o envio falhar.
 - Botões inline alternam o agendamento (`ag:on`, `ag:off`, `ag:toggle`) e só funcionam para o `ALLOWED_CHAT_ID`.
+
+---
+
+## 🛑 Agendamento de desligar o PC
+
+Além de ligar, o firmware pode desligar o PC sozinho em um horário definido, todos os dias, via SSH.
+
+- Comando `/agendar_desligar HH:MM`: cria ou atualiza o horário e já ativa. Como é uma ação crítica, exige **PIN de 6 dígitos** gerado na hora (o mesmo modelo do `/desligar` manual). A execução no horário **não** pede PIN, pois a autorização foi dada na criação.
+- `/agendamento_desligar` mostra estado, horário, hora de Brasília e NTP, com botão inline para ativar/desativar (`agd:on`, `agd:off`).
+- `/agendar_desligar_on` e `/agendar_desligar_off` ativam e desativam.
+- O horário fica salvo na NVS (`agOffOn`, `agOffHora`, `agOffMin`, `agOffLast`) e **sobrevive a reboot**. O último disparo é gravado como `AAAA-MM-DD HH:MM`, então desliga no máximo uma vez por dia.
+- **Janela de 10 minutos**, igual ao agendamento de ligar: se o loop estava ocupado, o desligamento ainda acontece uma vez.
+- Se o PC estiver inacessível no SSH (desligado ou fora da rede), o disparo **não é consumido**: a placa tenta de novo dentro da janela, verificando a porta 22 a cada 20 s.
+- Antes de desligar, o bot envia **"🛑 Desligamento agendado executado!"** no Telegram e só então dispara o `Stop-Computer`. Se o envio falhar, o desligamento segue mesmo assim e fica registrado no Serial.
+- Os agendamentos de **ligar** e **desligar** são independentes: horários, estado e último disparo separados, sem interferência entre eles.
+
+### 🧪 Como testar o desligamento agendado
+
+1. Envie `/agendar_desligar HH:MM` para 2 ou 3 minutos à frente e confirme com o PIN recebido.
+2. Rode `/agendamento_desligar`: deve mostrar **ATIVO**, o horário e o NTP sincronizado.
+3. No horário, deve chegar "🛑 Desligamento agendado executado!" e o PC deve desligar. No Serial, procure `AGENDAMENTO DESLIGAR DISPARADO`.
+4. Teste com o PC desligado: o disparo não deve ser consumido e deve ser repetido dentro da janela quando o PC voltar.
+5. Reinicie o ESP32 e confirme que o horário continua salvo e não repete um desligamento já feito no dia.
+6. Alterne com os botões inline e confira em `/status` os dois agendamentos.
 
 ### 💬 Estabilidade do chat
 

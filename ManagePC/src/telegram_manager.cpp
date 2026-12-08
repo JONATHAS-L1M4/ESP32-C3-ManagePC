@@ -14,6 +14,11 @@ long long lastUpdateId = 0;
 String comandoPendente = "";
 String codigoConfirmacao = "";
 
+// Criacao do agendamento de desligar: exige PIN de 6 digitos (acao critica).
+int horaPendenteDesligar = -1;
+int minutoPendenteDesligar = -1;
+String pinAgendamentoDesligar = "";
+
 // ============================================================
 // CLIENTE HTTPS DO TELEGRAM
 // Um unico WiFiClientSecure reaproveitado (keep-alive) evita um
@@ -266,6 +271,13 @@ static bool somenteDigitos(const String& valor) {
   return true;
 }
 
+// PIN de 6 digitos, sempre com zeros a esquerda quando necessario.
+static String gerarPin6() {
+  char buffer[7];
+  snprintf(buffer, sizeof(buffer), "%06ld", (long)random(0, 1000000));
+  return String(buffer);
+}
+
 // ============================================================
 // ENVIO
 // ============================================================
@@ -355,6 +367,7 @@ static String tecladoPrincipal() {
          "[{\"text\":\"/bloquear\"},{\"text\":\"/logoff\"}],"
          "[{\"text\":\"/suspender\"},{\"text\":\"/desligar\"}],"
          "[{\"text\":\"/reiniciar\"},{\"text\":\"/agendamento\"}],"
+         "[{\"text\":\"/agendamento_desligar\"}],"
          "[{\"text\":\"/ajuda\"}]],"
          "\"resize_keyboard\":true,\"is_persistent\":true}";
 }
@@ -371,6 +384,10 @@ static String textoAjuda() {
          "/agendamento - Mostra/alterna agendamento\n"
          "/agendar_on - Ativa agendamento\n"
          "/agendar_off - Desativa agendamento\n"
+         "/agendar_desligar HH:MM - Agenda desligar o PC\n"
+         "/agendamento_desligar - Mostra/alterna desligamento\n"
+         "/agendar_desligar_on - Ativa desligamento\n"
+         "/agendar_desligar_off - Desativa desligamento\n"
          "/status - Mostra status\n"
          "/ajuda - Mostra comandos";
 }
@@ -380,6 +397,13 @@ static String keyboardAgendamento() {
     return "{\"inline_keyboard\":[[{\"text\":\"Desativar agendamento\",\"callback_data\":\"ag:off\"}]]}";
   }
   return "{\"inline_keyboard\":[[{\"text\":\"Ativar agendamento\",\"callback_data\":\"ag:on\"}]]}";
+}
+
+static String keyboardAgendamentoDesligar() {
+  if (agendamentoDesligarAtivo()) {
+    return "{\"inline_keyboard\":[[{\"text\":\"Desativar desligamento\",\"callback_data\":\"agd:off\"}]]}";
+  }
+  return "{\"inline_keyboard\":[[{\"text\":\"Ativar desligamento\",\"callback_data\":\"agd:on\"}]]}";
 }
 
 static String horarioFormatado(uint8_t h, uint8_t m) {
@@ -399,6 +423,42 @@ static String textoAgendamento() {
   mensagem += "\nNTP: ";
   mensagem += ntpStatus();
   return mensagem;
+}
+
+static String textoAgendamentoDesligar() {
+  String mensagem = "🛑 AGENDAMENTO DE DESLIGAR O PC\n\n";
+  mensagem += "Estado: ";
+  mensagem += agendamentoDesligarAtivo() ? "ATIVO" : "INATIVO";
+  mensagem += "\nHorario: ";
+  mensagem += horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto());
+  mensagem += "\nHora atual (Brasilia): ";
+  mensagem += horaAtualFormatada();
+  mensagem += "\nNTP: ";
+  mensagem += ntpStatus();
+  return mensagem;
+}
+
+// Le "HH:MM" e devolve hora/minuto validados.
+static bool lerHorario(String argumento, int& h, int& m) {
+  argumento.trim();
+  int separador = argumento.indexOf(':');
+  if (separador <= 0) {
+    return false;
+  }
+
+  String parteHora = argumento.substring(0, separador);
+  String parteMinuto = argumento.substring(separador + 1);
+  parteHora.trim();
+  parteMinuto.trim();
+
+  if (!somenteDigitos(parteHora) || !somenteDigitos(parteMinuto) ||
+      parteHora.length() > 2 || parteMinuto.length() > 2) {
+    return false;
+  }
+
+  h = parteHora.toInt();
+  m = parteMinuto.toInt();
+  return h <= 23 && m <= 59;
 }
 
 static void tratarAgendar(const String& texto) {
@@ -443,6 +503,28 @@ static void tratarAgendar(const String& texto) {
                  keyboardAgendamento());
 }
 
+// /agendar_desligar HH:MM: acao critica, exige PIN de 6 digitos na criacao.
+static void tratarAgendarDesligar(const String& texto) {
+  String argumento = texto.substring(strlen("/agendar_desligar "));
+
+  int h = 0;
+  int m = 0;
+  if (!lerHorario(argumento, h, m)) {
+    enviarTelegram("❌ Horario invalido. Use /agendar_desligar HH:MM (00:00 a 23:59).");
+    ledErro();
+    return;
+  }
+
+  horaPendenteDesligar = h;
+  minutoPendenteDesligar = m;
+  pinAgendamentoDesligar = gerarPin6();
+
+  ledSucesso();
+  enviarTelegram("⚠️ Agendar DESLIGAMENTO para " + horarioFormatado((uint8_t)h, (uint8_t)m) +
+                 " (hora de Brasilia).\n\nPara confirmar, envie apenas o PIN:\n" +
+                 pinAgendamentoDesligar);
+}
+
 void processarComando(String chatId, String texto) {
   Serial.println();
   Serial.println("====================================");
@@ -481,7 +563,29 @@ void processarComando(String chatId, String texto) {
     return;
   }
 
-  if (comandoPendente != "" && texto.toInt() > 0) {
+  if (horaPendenteDesligar >= 0 && somenteDigitos(texto) && texto.length() <= 6) {
+    if (texto == pinAgendamentoDesligar) {
+      if (definirAgendamentoDesligar((uint8_t)horaPendenteDesligar, (uint8_t)minutoPendenteDesligar)) {
+        ledSucesso();
+        enviarTelegram("✅ Desligamento agendado para " +
+                       horarioFormatado((uint8_t)horaPendenteDesligar, (uint8_t)minutoPendenteDesligar) +
+                       ".\n\nO PC sera desligado via SSH nesse horario (hora de Brasilia).",
+                       keyboardAgendamentoDesligar());
+      } else {
+        ledErro();
+        enviarTelegram("❌ Nao foi possivel salvar o agendamento de desligar.");
+      }
+    } else {
+      ledErro();
+      enviarTelegram("❌ PIN incorreto! O agendamento de desligar foi cancelado.");
+    }
+    horaPendenteDesligar = -1;
+    minutoPendenteDesligar = -1;
+    pinAgendamentoDesligar = "";
+    return;
+  }
+
+  if (comandoPendente != "" && somenteDigitos(texto) && texto.length() <= 6) {
     String codDigitado = texto;
     codDigitado.trim();
     if (codDigitado == codigoConfirmacao) {
@@ -513,8 +617,44 @@ void processarComando(String chatId, String texto) {
 
   if (texto == "/desligar" || texto == "/reiniciar" || texto == "/suspender" || texto == "/logoff") {
     comandoPendente = texto;
-    codigoConfirmacao = String(random(100, 1000));
+    codigoConfirmacao = gerarPin6();
     enviarTelegram("⚠️ Você solicitou: " + texto + "\n\nPara confirmar, envie apenas o código:\n" + codigoConfirmacao);
+    return;
+  }
+
+  if (texto.startsWith("/agendar_desligar ")) {
+    Serial.println("Comando /agendar_desligar recebido.");
+    tratarAgendarDesligar(texto);
+    return;
+  }
+
+  if (texto == "/agendar_desligar") {
+    enviarTelegram("⚠️ Use /agendar_desligar HH:MM, por exemplo /agendar_desligar 23:00");
+    return;
+  }
+
+  if (texto == "/agendamento_desligar") {
+    Serial.println("Comando /agendamento_desligar recebido.");
+    ledSucesso();
+    enviarTelegram(textoAgendamentoDesligar(), keyboardAgendamentoDesligar());
+    return;
+  }
+
+  if (texto == "/agendar_desligar_on") {
+    Serial.println("Comando /agendar_desligar_on recebido.");
+    ativarAgendamentoDesligar(true);
+    ledSucesso();
+    enviarTelegram("✅ Desligamento ativado para " +
+                   horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + ".",
+                   keyboardAgendamentoDesligar());
+    return;
+  }
+
+  if (texto == "/agendar_desligar_off") {
+    Serial.println("Comando /agendar_desligar_off recebido.");
+    ativarAgendamentoDesligar(false);
+    ledSucesso();
+    enviarTelegram("⛔ Desligamento agendado desativado.", keyboardAgendamentoDesligar());
     return;
   }
 
@@ -575,9 +715,14 @@ void processarComando(String chatId, String texto) {
     mensagem += "Tentativas Wi-Fi: " + String(wifiTentativas()) + "\n";
     mensagem += "Hora (Brasilia): " + horaAtualFormatada() + " (NTP: " + ntpStatus() + ")\n";
     if (agendamentoAtivo()) {
-      mensagem += "Agendamento: ATIVO as " + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + "\n\n";
+      mensagem += "Agendamento ligar: ATIVO as " + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + "\n";
     } else {
-      mensagem += "Agendamento: INATIVO (" + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + ")\n\n";
+      mensagem += "Agendamento ligar: INATIVO (" + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + ")\n";
+    }
+    if (agendamentoDesligarAtivo()) {
+      mensagem += "Agendamento desligar: ATIVO as " + horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + "\n\n";
+    } else {
+      mensagem += "Agendamento desligar: INATIVO (" + horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + ")\n\n";
     }
     mensagem += "💻 PC Status: " + pcStatusStr;
 
@@ -622,6 +767,20 @@ static void processarCallback(const String& callbackId, const String& chatId, co
 
     responderCallback(callbackId, novoEstado ? "Agendamento ativado" : "Agendamento desativado");
     enviarTelegram(textoAgendamento(), keyboardAgendamento());
+    return;
+  }
+
+  if (data == "agd:on" || data == "agd:off" || data == "agd:toggle") {
+    bool novoEstado = (data == "agd:on");
+    if (data == "agd:toggle") {
+      novoEstado = !agendamentoDesligarAtivo();
+    }
+
+    ativarAgendamentoDesligar(novoEstado);
+    ledSucesso();
+
+    responderCallback(callbackId, novoEstado ? "Desligamento ativado" : "Desligamento desativado");
+    enviarTelegram(textoAgendamentoDesligar(), keyboardAgendamentoDesligar());
     return;
   }
 
