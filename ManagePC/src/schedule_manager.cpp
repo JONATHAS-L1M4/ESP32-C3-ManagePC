@@ -2,6 +2,7 @@
 #include "telegram_manager.h"
 #include "wol_manager.h"
 #include <Preferences.h>
+#include <WiFi.h>
 #include <time.h>
 
 // ============================================================
@@ -23,6 +24,22 @@ static char ultimoDisparo[20] = "";
 
 static Preferences prefs;
 static bool prefsAbertas = false;
+static uint32_t ultimaTentativaNTP = 0;
+
+// Se a placa ligou antes do roteador, o primeiro configTzTime pode ter
+// falhado sem DNS. Reconfigura o SNTP quando o Wi-Fi voltar.
+static void garantirNTP() {
+  if (horaValida() || WiFi.status() != WL_CONNECTED) {
+    return;
+  }
+  uint32_t agora = millis();
+  if (ultimaTentativaNTP != 0 && agora - ultimaTentativaNTP < 60000) {
+    return;
+  }
+  ultimaTentativaNTP = agora;
+  Serial.println("NTP sem hora valida; reiniciando sincronizacao...");
+  configTzTime("America/Sao_Paulo", "a.st1.ntp.br", "b.st1.ntp.br", "pool.ntp.org");
+}
 
 static void abrirPrefs() {
   if (!prefsAbertas) {
@@ -130,6 +147,8 @@ void ativarAgendamento(bool novoEstado) {
 }
 
 void verificarAgendamento() {
+  garantirNTP();
+
   if (!ativo) {
     return;
   }
