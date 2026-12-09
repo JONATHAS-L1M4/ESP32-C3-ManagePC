@@ -37,7 +37,6 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 - `📅 /agendamento` - Mostra o agendamento (ativo/inativo, horário, hora atual e NTP) com botão para ativar/desativar.
 - `✅ /agendar_on` - Ativa o agendamento salvo.
 - `⛔ /agendar_off` - Desativa o agendamento.
-- `🧪 /testar_ligar` - Envia o Wake-on-LAN na hora, sem alterar o agendamento (teste do WOL e da rede).
 - `🛑 /agendar_desligar HH:MM` - Agenda o desligamento do PC (*Requer PIN de 6 dígitos*).
 - `📅 /agendamento_desligar` - Mostra o agendamento de desligar com botão para ativar/desativar.
 - `✅ /agendar_desligar_on` - Ativa o desligamento agendado.
@@ -111,7 +110,6 @@ Além de ligar, o firmware pode desligar o PC sozinho em um horário definido, t
 6. **Confirmação:** após o WOL do agendamento deve chegar “⏰ Agendamento executado!”; se o Wi-Fi cair, a mensagem é reenviada quando a rede voltar. No Serial, procure `AGENDAMENTO DISPARADO` e `Confirmacao do agendamento enviada`.
 7. **Backlog:** reinicie a placa e confirme que comandos antigos não são reexecutados nem geram uma rajada de respostas no chat.
 8. **Diagnóstico do agendamento de ligar:** com o PC **ligado**, agende para 2 minutos à frente. Se chegar "⏰ Agendamento executado!", o disparo está funcionando e o problema é o despertar do PC (BIOS `ErP/EuP` ativo, Inicialização Rápida do Windows ou fonte que corta a energia do ESP32 quando o PC desliga). Se **não** chegar, veja em `/status` se o NTP está "sincronizado", se o agendamento está "ATIVO" e o que aparece em "Próximo"/"Último".
-9. **Teste isolado do WOL:** `/testar_ligar` envia o pacote na hora, sem mexer no agendamento. Use com o PC desligado para validar BIOS/rede.
 
 ---
 
