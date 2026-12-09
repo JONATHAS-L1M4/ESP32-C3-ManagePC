@@ -384,6 +384,7 @@ static String textoAjuda() {
          "/agendamento - Mostra/alterna agendamento\n"
          "/agendar_on - Ativa agendamento\n"
          "/agendar_off - Desativa agendamento\n"
+         "/testar_ligar - Envia WOL agora (teste)\n"
          "/agendar_desligar HH:MM - Agenda desligar o PC\n"
          "/agendamento_desligar - Mostra/alterna desligamento\n"
          "/agendar_desligar_on - Ativa desligamento\n"
@@ -693,6 +694,21 @@ void processarComando(String chatId, String texto) {
     return;
   }
 
+  if (texto == "/testar_ligar") {
+    Serial.println("Comando /testar_ligar recebido.");
+    ledSucesso();
+    enviarTelegram("🧪 Testando Wake-on-LAN...");
+    bool ok = enviarWakeOnLan();
+    if (ok) {
+      enviarTelegram("✅ Magic Packet enviado para o broadcast da rede.\n\n"
+                     "Se o PC nao ligar, confira no BIOS a opcao ErP/EuP (precisa estar "
+                     "desativada) e no Windows a Inicializacao Rapida.");
+    } else {
+      enviarTelegram("❌ Falha ao enviar o Magic Packet. Verifique o Wi-Fi (/status).");
+    }
+    return;
+  }
+
   if (texto == "/status") {
     Serial.println("Comando /status recebido.");
     ledSucesso();
@@ -719,6 +735,8 @@ void processarComando(String chatId, String texto) {
     } else {
       mensagem += "Agendamento ligar: INATIVO (" + horarioFormatado(agendamentoHora(), agendamentoMinuto()) + ")\n";
     }
+    mensagem += "  Proximo: " + proximoDisparoLigarFormatado() + "\n";
+    mensagem += "  Ultimo: " + ultimoDisparoLigarFormatado() + "\n";
     if (agendamentoDesligarAtivo()) {
       mensagem += "Agendamento desligar: ATIVO as " + horarioFormatado(agendamentoDesligarHora(), agendamentoDesligarMinuto()) + "\n\n";
     } else {

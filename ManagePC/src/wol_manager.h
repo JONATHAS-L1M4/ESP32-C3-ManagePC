@@ -4,6 +4,8 @@
 #include <Arduino.h>
 
 void initWOL();
-void enviarWakeOnLan();
+
+// Envia o Magic Packet. Retorna true se ao menos um pacote saiu do socket.
+bool enviarWakeOnLan();
 
 #endif // WOL_MANAGER_H

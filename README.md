@@ -37,6 +37,7 @@ O **ManagePC** transforma um **ESP32-C3** em um assistente de gerenciamento remo
 - `📅 /agendamento` - Mostra o agendamento (ativo/inativo, horário, hora atual e NTP) com botão para ativar/desativar.
 - `✅ /agendar_on` - Ativa o agendamento salvo.
 - `⛔ /agendar_off` - Desativa o agendamento.
+- `🧪 /testar_ligar` - Envia o Wake-on-LAN na hora, sem alterar o agendamento (teste do WOL e da rede).
 - `🛑 /agendar_desligar HH:MM` - Agenda o desligamento do PC (*Requer PIN de 6 dígitos*).
 - `📅 /agendamento_desligar` - Mostra o agendamento de desligar com botão para ativar/desativar.
 - `✅ /agendar_desligar_on` - Ativa o desligamento agendado.
@@ -53,6 +54,9 @@ O firmware pode ligar o PC sozinho em um horário definido, todos os dias, via W
 - O horário fica salvo na memória interna (NVS) e **sobrevive a reboot**. O último disparo também é gravado, então o WOL não se repete no mesmo minuto, nem depois de reiniciar.
 - Só dispara quando o NTP já entregou uma hora válida e o agendamento está ativo.
 - `lastFired` é gravado como `AAAA-MM-DD HH:MM`.
+- O `/status` mostra também **Próximo** e **Último** disparo de ligar, para confirmar em qual dia e horário a placa acha que está.
+- A cada 5 minutos o Serial imprime uma linha `[agenda]` com hora de Brasília, NTP e o estado dos dois agendamentos.
+- O Magic Packet é enviado para `255.255.255.255` **e** para o broadcast da rede local (ex.: `192.168.1.255`), em 3 rodadas. Se o envio falhar, o disparo do dia **não é consumido** e é repetido dentro da janela.
 - **Janela de 10 minutos:** se o loop estava ocupado (TLS/SSH) ou o Wi-Fi voltou logo depois do horário, o WOL ainda acontece, uma única vez por dia.
 - Se o Wi-Fi estiver offline no horário, o disparo **não é consumido**: ele ocorre quando a rede voltar, dentro da janela.
 - A confirmação no Telegram é reenviada a cada 15 s (até 20 tentativas) se o envio falhar.
@@ -106,6 +110,8 @@ Além de ligar, o firmware pode desligar o PC sozinho em um horário definido, t
 5. **Reboot no minuto:** reinicie o ESP32 dentro do minuto agendado e confirme que o WOL não dispara de novo.
 6. **Confirmação:** após o WOL do agendamento deve chegar “⏰ Agendamento executado!”; se o Wi-Fi cair, a mensagem é reenviada quando a rede voltar. No Serial, procure `AGENDAMENTO DISPARADO` e `Confirmacao do agendamento enviada`.
 7. **Backlog:** reinicie a placa e confirme que comandos antigos não são reexecutados nem geram uma rajada de respostas no chat.
+8. **Diagnóstico do agendamento de ligar:** com o PC **ligado**, agende para 2 minutos à frente. Se chegar "⏰ Agendamento executado!", o disparo está funcionando e o problema é o despertar do PC (BIOS `ErP/EuP` ativo, Inicialização Rápida do Windows ou fonte que corta a energia do ESP32 quando o PC desliga). Se **não** chegar, veja em `/status` se o NTP está "sincronizado", se o agendamento está "ATIVO" e o que aparece em "Próximo"/"Último".
+9. **Teste isolado do WOL:** `/testar_ligar` envia o pacote na hora, sem mexer no agendamento. Use com o PC desligado para validar BIOS/rede.
 
 ---
 

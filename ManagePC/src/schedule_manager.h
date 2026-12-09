@@ -18,6 +18,10 @@ uint8_t agendamentoMinuto();
 bool definirAgendamento(uint8_t hora, uint8_t minuto);
 void ativarAgendamento(bool ativo);
 
+// Diagnostico para o /status.
+String ultimoDisparoLigarFormatado();   // "nunca" ou "AAAA-MM-DD HH:MM"
+String proximoDisparoLigarFormatado();  // "hoje as HH:MM" / "amanha as HH:MM"
+
 // ---- Agendamento de DESLIGAR (SSH) ----
 bool agendamentoDesligarAtivo();
 uint8_t agendamentoDesligarHora();

@@ -182,6 +182,30 @@ bool agendamentoDesligarAtivo() { return agendaDesligar.ativo; }
 uint8_t agendamentoDesligarHora() { return agendaDesligar.hora; }
 uint8_t agendamentoDesligarMinuto() { return agendaDesligar.minuto; }
 
+// ---- Diagnostico ----
+String ultimoDisparoLigarFormatado() {
+  if (agendaLigar.ultimoDisparo[0] == '\0') {
+    return "nunca";
+  }
+  return String(agendaLigar.ultimoDisparo);
+}
+
+String proximoDisparoLigarFormatado() {
+  struct tm info;
+  if (!obterHoraLocal(info)) {
+    return "aguardando NTP";
+  }
+  int agoraMin = info.tm_hour * 60 + info.tm_min;
+  int alvoMin = agendaLigar.hora * 60 + agendaLigar.minuto;
+  bool hoje = (alvoMin >= agoraMin) && !disparouHoje(agendaLigar, info);
+
+  char buffer[24];
+  snprintf(buffer, sizeof(buffer), "%s as %02u:%02u",
+           hoje ? "hoje" : "amanha",
+           agendaLigar.hora, agendaLigar.minuto);
+  return String(buffer);
+}
+
 static bool salvarHorario(Agenda& a, uint8_t novaHora, uint8_t novoMinuto,
                           const char* rotulo) {
   if (novaHora > 23 || novoMinuto > 59) {
@@ -270,7 +294,14 @@ static void marcarDisparo(Agenda& a, const String& chave) {
   prefs.putString(a.chaveUltimo, chave);
 }
 
-static void dispararLigar(const String& chave, int diferenca) {
+// Retorna false se o Magic Packet nao pode ser enviado: nesse caso o
+// disparo do dia NAO e consumido e o loop tenta de novo dentro da janela.
+static bool dispararLigar(const String& chave, int diferenca) {
+  if (!enviarWakeOnLan()) {
+    Serial.println("Falha ao enviar Wake-on-LAN; tentando de novo no proximo ciclo.");
+    return false;
+  }
+
   Serial.println();
   Serial.println("====================================");
   Serial.print("AGENDAMENTO LIGAR DISPARADO: ");
@@ -281,8 +312,6 @@ static void dispararLigar(const String& chave, int diferenca) {
     Serial.println(" min)");
   }
   Serial.println("====================================");
-
-  enviarWakeOnLan();
 
   String mensagem = "⏰ Agendamento executado!\n\nWake-on-LAN enviado as " +
                     chave.substring(11) + " (horario de Brasilia).";
@@ -297,6 +326,7 @@ static void dispararLigar(const String& chave, int diferenca) {
     agendaLigar.ultimaTentativaEnvio = millis();
     Serial.println("Falha ao enviar confirmacao. Nova tentativa em 15 s.");
   }
+  return true;
 }
 
 static void dispararDesligar(const String& chave, int diferenca) {
@@ -372,14 +402,53 @@ static void verificarAgenda(Agenda& a, bool desligar) {
 
   String chave = chaveMinutoAtual(info);
 
-  // Marca antes de agir para nao repetir o disparo no mesmo dia.
-  marcarDisparo(a, chave);
-
   if (desligar) {
+    // Marca antes de agir para nao repetir o desligamento no mesmo dia.
+    marcarDisparo(a, chave);
     dispararDesligar(chave, diferenca);
   } else {
-    dispararLigar(chave, diferenca);
+    // So consome o disparo do dia se o Magic Packet realmente saiu.
+    if (!dispararLigar(chave, diferenca)) {
+      return;
+    }
+    marcarDisparo(a, chave);
+    Serial.print("Ligar disparado hoje; ultimo disparo salvo: ");
+    Serial.println(a.ultimoDisparo);
   }
+}
+
+// Uma linha a cada 5 min no Serial com o que o agendador esta vendo.
+// E o que permite diagnosticar NTP errado, fuso trocado ou agenda inativa.
+static void imprimirDiagnosticoPeriodico() {
+  static uint32_t ultimaBatida = 0;
+  uint32_t agora = millis();
+  if (ultimaBatida != 0 && agora - ultimaBatida < 300000) {
+    return;
+  }
+  ultimaBatida = agora;
+
+  Serial.print("[agenda] ");
+  if (horaValida()) {
+    struct tm info;
+    obterHoraLocal(info);
+    Serial.print("hora Brasilia ");
+    Serial.print(horaAtualFormatada());
+    Serial.print(" | ");
+  } else {
+    Serial.print("sem hora NTP | ");
+  }
+  Serial.print("ligar ");
+  Serial.print(agendaLigar.ativo ? "ATIVO " : "inativo ");
+  Serial.print(agendaLigar.hora);
+  Serial.print(":");
+  Serial.print(agendaLigar.minuto);
+  Serial.print(" (ultimo: ");
+  Serial.print(ultimoDisparoLigarFormatado());
+  Serial.print(") | desligar ");
+  Serial.print(agendaDesligar.ativo ? "ATIVO " : "inativo ");
+  Serial.print(agendaDesligar.hora);
+  Serial.print(":");
+  Serial.println(agendaDesligar.minuto);
 }
 
 void verificarAgendamento() {
@@ -392,4 +461,6 @@ void verificarAgendamento() {
   // sao independentes e nao interferem uma na outra.
   verificarAgenda(agendaLigar, false);
   verificarAgenda(agendaDesligar, true);
+
+  imprimirDiagnosticoPeriodico();
 }
