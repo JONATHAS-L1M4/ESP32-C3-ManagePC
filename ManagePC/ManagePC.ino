@@ -47,5 +47,5 @@ void loop() {
   }
 
   verificarTelegram();
-  delay(500);
+  delay(1000);
 }
